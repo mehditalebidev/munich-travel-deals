@@ -21,6 +21,7 @@ DISCOVERY_NIGHTS = NIGHTS[0]
 DISCOVERY_DAYS = 7  # every airport pair is checked for nonstop flights once in this many days
 NEW_PAIRS_PER_DAY = 100  # never-checked pairs added to the daily check
 DIRECT_INTERVAL = 2.5  # seconds between two Google requests from your own IP when proxies share the work
+RETRY_SECONDS = 5  # a blocked request is sent once more on the same connection after this time
 
 
 @dataclass
@@ -77,6 +78,8 @@ def _fetch_google(jobs: list[tuple[str, str, int]], first: date, last: date, cfg
 
     Your own IP alone: one request at a time, paced so that all requests end near `deadline`.
     With proxies: up to 16 requests at the same time, and each IP waits REQUEST_DELAY between requests.
+    A blocked request is sent once more after RETRY_SECONDS (in a test, 3 of 7 then got prices). If it is
+    blocked again, the connection rests (proxies.py), and the search waits for it while time is left.
     No new request starts after `deadline`.
     Returns ({job: {day: price}}, failed requests, blocked)."""
     stop = threading.Event()
@@ -92,38 +95,52 @@ def _fetch_google(jobs: list[tuple[str, str, int]], first: date, last: date, cfg
         pool.direct_interval = DIRECT_INTERVAL
     max_attempts = min(len(pool) + 1, 6)
 
+    def request(job, proxy):
+        return google_calendar(job[0], job[1], first, last, job[2], cfg.adults, cfg.nonstop,
+                               proxy=proxy, timeout=8 if proxy else 30)
+
     def fetch(job):
         attempts = 0
         while attempts < max_attempts and not stop.is_set():
             if time.time() > deadline:
                 return None, "late"
-            attempts += 1
             try:
                 proxy = pool.next()
             except AllBlocked:
+                # Wait for the first connection that ends its rest, if that is before the deadline.
                 wait = pool.seconds_until_free()
-                if wait > 300:
+                if time.time() + wait > deadline:
                     stop.set()
                     return None, "blocked"
-                time.sleep(max(wait, 60))
+                time.sleep(max(wait, 0.1))
                 continue
+            attempts += 1
             try:
-                prices = google_calendar(job[0], job[1], first, last, job[2], cfg.adults, cfg.nonstop,
-                                         proxy=proxy, timeout=8 if proxy else 30)
+                prices = request(job, proxy)
+                pool.good(proxy)
                 return prices, "ok"
             except Blocked as e:
+                if time.time() + RETRY_SECONDS < deadline:
+                    time.sleep(RETRY_SECONDS)
+                    try:
+                        prices = request(job, proxy)
+                        print(f"blocked on {label(proxy)}, the retry got prices: {e}")
+                        pool.good(proxy)
+                        return prices, "ok"
+                    except Exception:
+                        pass  # blocked again, or failed: the connection rests
                 print(f"blocked on {label(proxy)}: {e}")
                 pool.rest(proxy)
             except ValueError as e:
-                # An answer in an unknown format: Google starts to limit this connection.
-                print(f"limited on {label(proxy)}: {e}")
-                pool.rest(proxy)
+                # An answer in a format the parser does not know: Google changed it. This is not a block.
+                print(f"Google request {job} on {label(proxy)}: {e}")
+                return None, "failed"
             except Exception as e:
                 # Your own IP: the request failed. A proxy: dead or slow.
                 if proxy is DIRECT and not isinstance(e, (TimeoutError, ConnectionError)):
                     print(f"Google request {job} failed: {type(e).__name__} {e}")
                     return None, "failed"
-                pool.rest(proxy, 10 * 60)
+                pool.rest(proxy, None if proxy is DIRECT else 10 * 60)
         return None, "blocked" if stop.is_set() else "failed"
 
     with ThreadPoolExecutor(workers) as executor:
@@ -201,6 +218,11 @@ def collect_options(cfg: Config, state: State, today: date, pool: ProxyPool) -> 
     for o, d in discovery:
         if (o, d, DISCOVERY_NIGHTS) in results:
             state.mark_route(f"{o}-{d}", bool(results[(o, d, DISCOVERY_NIGHTS)]), today)
+    # A known route with prices stays active. Without this, a route expires 14 days after its last
+    # discovery check (State.active_routes), also when it has prices every day and no discovery runs.
+    for o, d in active:
+        if any(results.get((o, d, n)) for n in NIGHTS):
+            state.mark_route(f"{o}-{d}", True, today)
     stats.google_requests = len(results) + stats.google_failed
     google: Options = {}
     for (o, d, n), prices in results.items():

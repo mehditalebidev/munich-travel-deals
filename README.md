@@ -83,9 +83,15 @@ connection, and HTTPS certificates are checked, so a proxy cannot read or change
   machines whose owners do not know that they are open.
 - Your own proxies: `PROXIES`, `PROXY_FILE` or `PROXY_LIST_URL`. Formats: `http://user:pass@host:port`,
   `host:port:user:pass`, `host:port`. HTTP proxies only.
-- A proxy that Google blocks rests for `PROXY_REST_MINUTES` (30; use 0 for a rotating gateway). A dead
-  proxy rests for 10 minutes. When all connections are blocked, the Google search stops; the other
-  sources still give a message.
+- A blocked request is sent once more after 5 seconds on the same connection. If it is blocked again,
+  the connection rests: a proxy for `PROXY_REST_MINUTES` (30; use 0 for a rotating gateway), your own IP
+  for 1 minute, twice as long after each further block (max 15 minutes), back to 1 minute after a good
+  answer. A dead proxy rests for 10 minutes. The search waits for a resting connection while
+  `SEARCH_MINUTES` has time left, then stops; the other sources still give a message.
+- Your own IP uses one kept HTTPS connection for all Google requests (gzip, no cookies), as
+  [FareBot](https://github.com/nikosklms/FareBot) does. Proxies use a new connection for each request.
+- `tools/benchmark_google.py` measures how Google answers the calendar requests from your own IP
+  (`calendar`) or the results page (`page`). Each request counts toward Google's limit for your IP.
 
 ## Notes
 

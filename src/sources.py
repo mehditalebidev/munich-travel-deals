@@ -1,7 +1,10 @@
 """Price sources: Google Flights price calendars (free, no key) and SerpApi Google Hotels."""
 
+import gzip
+import http.client as http_client  # not "http": that name is the http() function below
 import json
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -55,6 +58,70 @@ class Blocked(Exception):
     pass
 
 
+class _KeepAlive:
+    """One HTTPS connection for the Google requests without a proxy, kept open between requests.
+
+    A new connection for each request costs a new TLS handshake every time. In a test on 2026-11-14,
+    new connections also got slow HTTP 429 answers (8-10 s) that the kept connection did not get.
+    No cookies are sent or kept. Proxy requests still use http() (a new connection through the proxy)."""
+
+    def __init__(self):
+        self.conn: http_client.HTTPSConnection | None = None
+        self.host = ""
+        self.lock = threading.Lock()
+
+    def _close(self) -> None:
+        if self.conn:
+            self.conn.close()
+        self.conn = None
+
+    def post(self, url: str, data: bytes, headers: dict, timeout: float) -> str:
+        parts = urllib.parse.urlsplit(url)
+        path = parts.path + (f"?{parts.query}" if parts.query else "")
+        headers = {"User-Agent": UA, "Accept-Encoding": "gzip", **headers}
+        with self.lock:
+            for attempt in range(2):
+                if self.conn is None or self.host != parts.hostname:
+                    self._close()
+                    self.conn = http_client.HTTPSConnection(parts.hostname, timeout=timeout, context=_TLS)
+                    self.host = parts.hostname
+                self.conn.timeout = timeout
+                if self.conn.sock:
+                    self.conn.sock.settimeout(timeout)
+                try:
+                    self.conn.request("POST", path, body=data, headers=headers)
+                    resp = self.conn.getresponse()
+                    body = resp.read()
+                except (ConnectionResetError, BrokenPipeError, http_client.CannotSendRequest,
+                        http_client.ResponseNotReady):
+                    # Google closed the idle connection (RemoteDisconnected is a ConnectionResetError):
+                    # open a new one, once.
+                    self._close()
+                    if attempt:
+                        raise
+                    continue
+                except Exception:
+                    self._close()
+                    raise
+                if resp.getheader("Content-Encoding") == "gzip":
+                    body = gzip.decompress(body)
+                if resp.status != 200:
+                    self._close()
+                    raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+                return body.decode()
+        raise ConnectionError("no connection")
+
+
+_direct = _KeepAlive()
+
+
+def post_google(url: str, data: bytes, headers: dict, proxy: str | None = None, timeout: float = 30) -> str:
+    """POST to Google: without a proxy over the kept connection, with a proxy through http()."""
+    if proxy is None and not urllib.request.getproxies().get("https"):
+        return _direct.post(url, data, headers, timeout)
+    return http(url, data=data, headers=headers, retries=0, proxy=proxy, timeout=timeout)
+
+
 CALENDAR_URL = (
     "https://www.google.com/_/FlightsFrontendUi/data/"
     "travel.frontend.flights.FlightsFrontendService/GetCalendarPicker"
@@ -86,18 +153,28 @@ def google_calendar(
     payload = json.dumps([None, json.dumps(inner, separators=(",", ":"))], separators=(",", ":"))
     query = urllib.parse.urlencode({"hl": "en", "gl": "DE", "curr": "EUR", "rt": "c"})
     try:
-        text = http(
+        text = post_google(
             f"{CALENDAR_URL}?{query}",
-            data=("f.req=" + urllib.parse.quote(payload)).encode(),
-            headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
-            retries=0,
-            proxy=proxy,
-            timeout=timeout,
+            ("f.req=" + urllib.parse.quote(payload)).encode(),
+            {"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
+            proxy,
+            timeout,
         )
     except urllib.error.HTTPError as e:
         if e.code == 429:
             raise Blocked("Google Flights returned HTTP 429 (too many requests)") from e
+        if 300 <= e.code < 400:
+            # The kept connection does not follow redirects. Google sends a blocked IP to its
+            # "unusual traffic" page (google.com/sorry/...), which urllib followed to an HTTP 429.
+            where = urllib.parse.urlsplit(e.headers.get("Location", "")).path if e.headers else ""
+            raise Blocked(f"Google Flights redirected to {where or '?'} (HTTP {e.code})") from e
         raise
+    return calendar_prices(text)
+
+
+def calendar_prices(text: str) -> dict[date, float]:
+    """Prices in a calendar answer. Google can send the answer in parts ("wrb.fr" rows): each part has a
+    header and a list of offers, and the last part has the header only."""
     prices = {}
     for line in text.splitlines():
         if not line.startswith("["):
@@ -110,11 +187,12 @@ def google_calendar(
             if not (isinstance(row, list) and len(row) > 2 and row[0] == "wrb.fr"):
                 continue
             if not row[2]:
-                # An error code instead of data: Google limits the request rate.
+                # An error code instead of data (usually 13): a short server error or a rate limit.
                 raise Blocked(f"Google Flights returned error {row[5] if len(row) > 5 else '?'}")
             try:
-                offers = json.loads(row[2])[1] or []
-            except (json.JSONDecodeError, IndexError, TypeError):
+                part = json.loads(row[2])
+                offers = (part[1] if len(part) > 1 else None) or []
+            except (json.JSONDecodeError, KeyError, TypeError):
                 raise ValueError("unexpected Google Flights response") from None
             for offer in offers:
                 try:
