@@ -65,6 +65,7 @@ def booking_hotel(hotel_url: str, checkin: date, checkout: date, adults: int) ->
 
 
 def booking_search(place: str, checkin: date, checkout: date, adults: int, min_score: float = 8.0) -> str:
-    q = {"ss": place, **_stay(checkin, checkout, adults), "nflt": f"review_score={int(min_score * 10)}",
+    # Booking.com filters by whole scores only: 8.5 → 8+.
+    q = {"ss": place, **_stay(checkin, checkout, adults), "nflt": f"review_score={int(min_score) * 10}",
          "order": "price"}
     return "https://www.booking.com/searchresults.en-gb.html?" + urllib.parse.urlencode(q)

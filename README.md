@@ -1,8 +1,17 @@
 # munich-travel-deals
 
-Every day at 09:00 this computer searches for cheap European trips for 2 travellers from Munich
-(MUC) and Memmingen (FMM). Claude evaluates the options and sends the best ones to Telegram.
-Same pattern as the Hermes Kleinanzeigen jobs: a deterministic collector, then an AI evaluation.
+Every day at 09:00 this computer searches for European trips for 2 travellers from Munich (MUC) and
+Memmingen (FMM). Each trip gets a score from 0 to 10, and the flight decides most of it (`src/scoring.py`):
+
+| Part | Points | Rule |
+|---|---|---|
+| Price | 0–5 | discount against the usual price of the route: 10% below usual = 1 point, 50% or more = 5 |
+| Flight times | 0–2 | per flight: outbound 08:00–14:59 = 1, before 06:30 = 0; return 12:00–20:59 = 1, before 09:00 = 0; not known = 0.5 |
+| Place | 0–3 | the place on those dates (weather, daylight, what is open), rated by Claude, who does not see the prices |
+
+The stay does not count: the daily picks get a stay suggestion only. The best trips go to Telegram, a daily
+report and a "Best of the last 7 days" page. Same pattern as the Hermes Kleinanzeigen jobs: a deterministic
+collector, then an AI evaluation.
 
 ```
 08:45  travel-deals-proxies.timer ─► test free public proxies ─► data/proxies.txt
@@ -16,20 +25,25 @@ Same pattern as the Hermes Kleinanzeigen jobs: a deterministic collector, then a
   │          · active routes × 4/5 nights; your IP (1 request / 2.5 s) + free proxies as extra
   │     → the cheapest fare per route, date and trip length (4/5 nights); prices are round trip for 2
   ├─ 2. FILTER  usual price per route = median of all dates, 30-day average
-  │             → 50 biggest discounts (max 3 per city, no city sent in the last 7 days)
-  ├─ 3. AI      claude -p ranks the flight deals: discount, price for the distance, FMM transfer,
-  │             flight times, season → up to 6 picks
-  ├─ 4. STAYS   for the picks only, as information: Booking.com through the Hermes Brave
-  │             (CDP 127.0.0.1:9222), 8.0+/10, private rooms and apartments, 30+ reviews
-  ├─ 5. REPORT  site/public/r/<date>/ (style of ~/projects/october-getaway), deployed to Wasmer Edge:
-  │             https://munich-travel-deals.wasmer.app (newest) · /r/<date>/ (one page per day)
-  └─ 6. SEND    Telegram with a link to the report. Prices and links come from the data, never from the AI.
-               If the AI step fails, the top discounts are sent. If a source fails, the message says so.
+  │             → the 50 best flights by price + time points (max 3 per city, no city sent in 7 days)
+  ├─ 3. CHECK   the picks of the last 7 days (data/state.json "picks"): today's price from today's
+  │             search, "gone" if a complete search no longer finds them, else up to 20 price checks
+  ├─ 4. AI      claude -p rates the place on those dates (0-3) for the 50 and for earlier picks
+  │             without a rating (stored with the pick: each trip is rated once)
+  ├─ 5. RANK    score = price + times + place → today's 6 picks (score 6+, MIN_SCORE) and the
+  │             12 trips of the best-of page, one per city
+  ├─ 6. STAYS   a suggestion for the 6 picks: Booking.com through the Hermes Brave (CDP 127.0.0.1:9222),
+  │             8.5+/10, private, 30+ reviews; the best rating for at most 1.5 × the cheapest such stay
+  ├─ 7. PAGES   site/public/r/<date>/ (style of ~/projects/october-getaway) and site/public/best/,
+  │             deployed to Wasmer Edge: https://munich-travel-deals.wasmer.app (newest report)
+  │             · /best/ (best of the last 7 days) · /r/<date>/ (one page per day)
+  └─ 8. SEND    Telegram with links to both pages. Prices and links come from the data, never from the AI.
+               If the AI step fails, each place gets 1.5 points. If a source fails, the message says so.
 ```
 
 Search area: 184 airports in 38 European countries (`src/destinations.py`), nonstop flights only.
 Search window: departures from 45 to 180 days ahead (`LEAD_DAYS`, `HORIZON_DAYS`).
-Trips: 4 or 5 nights, any weekday. The flight deal decides; stays are checked for the picks, as information.
+Trips: 4 or 5 nights, any weekday. The best-of page shows the flight price only (today's price for 2).
 
 ## Links
 
@@ -63,6 +77,7 @@ Every link opens the offer itself (`src/links.py`):
 ## Use
 
 ```bash
+.venv/bin/python tools/seed_picks.py 2026-11-08 2026-11-14   # add the picks of older reports (once)
 .venv/bin/python src/main.py run --force          # run and send now
 .venv/bin/python src/main.py run --force --no-ai  # without the AI step
 .venv/bin/python src/main.py proxies              # test the free proxies now

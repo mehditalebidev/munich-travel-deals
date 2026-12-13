@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from statistics import median
 
 import links
+import scoring
 from config import Config
 from destinations import DESTINATIONS
 from hotels import Hotel
@@ -38,6 +39,16 @@ class Trip:
     lowest_seen: bool = False
     hotel: Hotel | None = None
     id: int = 0
+    place: float | None = None  # 0-3 from the AI: the place in that season (scoring.py); None = not rated
+    why: str = ""
+    found: date | None = None  # the day the trip was found (older picks); None = today
+    found_price: float | None = None  # the flight price on that day
+    status: str = ""  # older picks: "same", "lower", "higher" (today's price) or "unchecked"
+
+    @property
+    def key(self) -> str:
+        """The same flights on another day: route, dates."""
+        return f"{self.origin}-{self.dest}:{self.out_date.isoformat()}:{self.in_date.isoformat()}"
 
     @property
     def price(self) -> float:
@@ -50,6 +61,23 @@ class Trip:
     @property
     def discount(self) -> float:
         return 1 - self.price / self.usual if self.usual else 0.0
+
+    @property
+    def price_points(self) -> float:
+        return scoring.price_points(self.discount)
+
+    @property
+    def time_points(self) -> float:
+        return scoring.time_points(self.fare.out_time, self.fare.back_time)
+
+    @property
+    def flight_points(self) -> float:
+        return self.price_points + self.time_points
+
+    @property
+    def score(self) -> float:
+        """0-10 (scoring.py): the flights (price, times) and the place. The stay does not count."""
+        return self.flight_points + (scoring.PLACE_DEFAULT if self.place is None else self.place)
 
     def flight_link(self, adults: int) -> str:
         """The booking page for exactly these flights: Ryanair for Ryanair fares, Google Flights otherwise."""
@@ -65,6 +93,10 @@ class SearchStats:
     blocked: bool = False
     seconds: dict[str, float] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    # (origin, dest, nights) with a complete live search today (Ryanair calendars, Google calendars),
+    # for departures from window[0] to window[1]: a trip missing there is sold out or no longer flies.
+    searched: set[tuple[str, str, int]] = field(default_factory=set)
+    window: tuple[date, date] | None = None
 
 
 def trip_kind(out_date: date, nights: int) -> str | None:
@@ -164,7 +196,7 @@ def _merge(into: Options, new: Options) -> None:
 def collect_options(cfg: Config, state: State, today: date, pool: ProxyPool) -> tuple[Options, SearchStats]:
     first, last = today + timedelta(days=cfg.lead_days), today + timedelta(days=cfg.horizon_days)
     dests = set(DESTINATIONS)
-    stats, options = SearchStats(), {}
+    stats, options = SearchStats(window=(first, last)), {}
     run_started = time.time()
 
     # 1. Official free sources.
@@ -175,6 +207,7 @@ def collect_options(cfg: Config, state: State, today: date, pool: ProxyPool) -> 
             ryanair = ryanair_options("FMM", dests, first, last, NIGHTS, cfg.adults)
             _merge(options, ryanair)
             covered |= {route for route, fares in ryanair.items() if fares}
+            stats.searched |= {(o, d, n) for o, d in ryanair for n in NIGHTS}
         except Exception as e:
             stats.errors.append(f"Ryanair API failed ({type(e).__name__})")
         stats.seconds["ryanair"] = round(time.time() - started)
@@ -224,6 +257,7 @@ def collect_options(cfg: Config, state: State, today: date, pool: ProxyPool) -> 
         if any(results.get((o, d, n)) for n in NIGHTS):
             state.mark_route(f"{o}-{d}", True, today)
     stats.google_requests = len(results) + stats.google_failed
+    stats.searched |= set(results)
     google: Options = {}
     for (o, d, n), prices in results.items():
         for day, price in prices.items():
@@ -262,9 +296,9 @@ def build_trips(options: Options, state: State, today: date) -> list[Trip]:
 
 
 def shortlist(trips: list[Trip], cfg: Config, state: State, today: date) -> list[Trip]:
-    """Best options by discount: max 3 per city, different dates, no city sent in the last 7 days."""
+    """The best flights (price and time points): max 3 per city, different dates, no city sent in the last 7 days."""
     picked, per_city, seen = [], {}, set()
-    for t in sorted(trips, key=lambda t: (-t.discount, t.price)):
+    for t in sorted(trips, key=lambda t: (-t.flight_points, t.price)):
         if state.recently_sent(t.city, t.price, today) or per_city.get(t.city, 0) >= cfg.max_per_city:
             continue
         # Skip near-copies: same city, same trip type, departure within 2 days of one already picked.

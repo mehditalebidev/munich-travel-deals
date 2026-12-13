@@ -43,12 +43,17 @@ class Config:
     proxy_rest_minutes: float = 30 # pause for a blocked proxy (use 0 for a rotating gateway)
     horizon_days: int = 180        # search trips that start within this many days (Google: max tested 180)
     lead_days: int = 45            # earliest departure: this many days from today
-    shortlist: int = 50            # options the AI evaluates
+    shortlist: int = 50            # the best flights of the day: the AI rates their place in that season
     max_per_city: int = 3
-    max_picks: int = 6
-    hotel_lookups: int = 7         # cities with a hotel search (Booking.com; SerpApi fallback: 7 x 31 < 250/month)
-    min_hotel_score: float = 8.0   # review score out of 10 (Google Hotels: half of it, out of 5)
+    max_picks: int = 6             # today's picks (message and daily report)
+    min_score: float = 6.0         # a pick needs this score of 10 (scoring.py)
+    hotel_lookups: int = 6         # picks with a stay suggestion (Booking.com)
+    serpapi_per_day: int = 7       # SerpApi fallback when Booking.com fails: 7 x 31 < 250 searches/month
+    min_hotel_score: float = 8.5   # review score out of 10 (Google Hotels: half of it, out of 5)
     min_hotel_reviews: int = 30
+    best_days: int = 7             # the "Best of the last 7 days" page: picks of this many days
+    best_max: int = 12             # trips on that page
+    rechecks: int = 20             # older picks not in today's search: price checks, at most
     publish_report: bool = True    # deploy site/ to Wasmer Edge after each run
     claude_bin: str = "claude"
     claude_model: str = ""         # empty: the default model of your Claude Code login
@@ -79,8 +84,13 @@ class Config:
             lead_days=int(_env("LEAD_DAYS", "45")),
             shortlist=int(_env("SHORTLIST", "50")),
             max_picks=int(_env("MAX_PICKS", "6")),
-            hotel_lookups=int(_env("HOTEL_LOOKUPS", "7")),
-            min_hotel_score=float(_env("MIN_HOTEL_SCORE", "8.0")),
+            min_score=float(_env("MIN_SCORE", "6")),
+            hotel_lookups=int(_env("HOTEL_LOOKUPS", "6")),
+            serpapi_per_day=int(_env("SERPAPI_PER_DAY", "7")),
+            min_hotel_score=float(_env("MIN_HOTEL_SCORE", "8.5")),
+            best_days=int(_env("BEST_DAYS", "7")),
+            best_max=int(_env("BEST_MAX", "12")),
+            rechecks=int(_env("RECHECKS", "20")),
             publish_report=_env("PUBLISH_REPORT", "1") == "1",
             claude_bin=_env("CLAUDE_BIN", "claude"),
             claude_model=_env("CLAUDE_MODEL", ""),

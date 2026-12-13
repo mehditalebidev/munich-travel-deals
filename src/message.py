@@ -7,6 +7,7 @@ from datetime import date
 from html import escape
 
 from deals import Trip
+from scoring import PLACE_MAX, PRICE_MAX, TIMES_MAX
 
 TELEGRAM_LIMIT = 4000
 
@@ -19,46 +20,57 @@ def eur(x: float) -> str:
     return f"€{x:,.0f}"
 
 
-def trip_block(n: int, t: Trip, adults: int, why: str = "", hotel_estimate: float | None = None) -> str:
-    """One trip: the flight deal first, the stay only as information."""
+def points(t: Trip) -> str:
+    place = "not rated" if t.place is None else f"{t.place:g}/{PLACE_MAX}"
+    return (f"price {t.price_points:.1f}/{PRICE_MAX:g} · times {t.time_points:.1f}/{TIMES_MAX:g} · "
+            f"place {place}")
+
+
+def trip_block(n: int, t: Trip, adults: int) -> str:
+    """One trip: the flights and the score first; the stay is a suggestion at the end."""
     out_time = f" {t.fare.out_time}" if t.fare.out_time else ""
     back_time = f" {t.fare.back_time}" if t.fare.back_time else ""
     airline = f" · {escape(t.fare.airline)}" if t.fare.airline else ""
-    deal = f"✈️ <b>{eur(t.price)}</b> round trip for {adults} · usual {eur(t.usual)} · <b>−{t.discount * 100:.0f}%</b>"
+    flights = f"✈️ <b>Flights {eur(t.price)}</b> for {adults}"
+    if t.discount >= 0.1:
+        flights += f" · −{t.discount * 100:.0f}% vs usual {eur(t.usual)}"
     if t.lowest_seen:
-        deal += " 📉"
+        flights += " 📉"
     if t.fare.source.startswith("Travelpayouts"):
-        deal += " · cached price"
+        flights += " · cached price"
     lines = [
-        f"<b>{n}. {escape(t.city)}, {escape(t.country)}</b> · {t.nights} nights",
-        deal,
+        f"<b>{n}. {escape(t.city)}, {escape(t.country)}</b> · {t.nights} nights · ⭐ {t.score:.1f}/10",
         f"📅 {fmt_day(t.out_date)}{out_time} → {fmt_day(t.in_date)}{back_time} · {t.origin} ⇄ {t.dest}{airline}"
         + (" (+ trip to Memmingen)" if t.origin == "FMM" else ""),
+        flights,
+        f"📊 {points(t)}",
     ]
-    links = [f'<a href="{escape(t.flight_link(adults))}">book these flights</a>']
+    if t.why:
+        lines.append(f"💬 {escape(t.why)}")
+    links = [f'<a href="{escape(t.flight_link(adults))}">flights</a>']
     if t.hotel:
         h = t.hotel
-        lines.append(f"🏨 Stay from {eur(h.total)} for {t.nights} nights ({escape(h.name)}, {h.rating})")
+        lines.append(f"🏨 Stay idea: {escape(h.name)} ({h.rating}, {h.reviews:,} reviews), {eur(h.total)} for "
+                     f"{t.nights} nights")
         links.append(f'<a href="{escape(h.link)}">stay</a>')
     lines.append("🔗 " + " · ".join(links))
-    if why:
-        lines.append(f"💬 {escape(why)}")
     return "\n".join(lines)
 
 
-def build_message(today: date, summary: str, picks: list[tuple[Trip, str, float | None]], adults: int,
-                  stats: str, notes: list[str], report_url: str = "") -> list[str]:
+def build_message(today: date, picks: list[Trip], adults: int, stats: str, notes: list[str],
+                  report_url: str = "", best_url: str = "", best_days: int = 7) -> list[str]:
     blocks = [f"<b>✈️ Travel deals · {fmt_day(today)}</b>"]
+    if best_url:
+        blocks[0] += f'\n🏆 <a href="{escape(best_url)}">Best of the last {best_days} days</a> (checked again today)'
     if report_url:
-        blocks[0] += f'\n📄 <a href="{escape(report_url)}">Full report with {stats.split(" options")[0]} options</a>'
-    if summary:
-        blocks[0] += f"\n{escape(summary)}"
+        blocks[0] += f'\n📄 <a href="{escape(report_url)}">Today\'s report with {stats.split(" options")[0]} options</a>'
     if picks:
-        blocks += [trip_block(i, t, adults, why, est) for i, (t, why, est) in enumerate(picks, 1)]
+        blocks += [trip_block(i, t, adults) for i, t in enumerate(picks, 1)]
     else:
-        blocks.append("No great deals today.")
+        blocks.append("No good new trips today.")
     footer = f"<i>{stats}. Flight prices are round trip for {adults}, without checked bags."
-    footer += " 📉 = lowest price in 30 days.</i>"
+    footer += (f" ⭐ = price against the usual price ({PRICE_MAX:g}) + flight times ({TIMES_MAX:g}) + place in"
+               f" that season ({PLACE_MAX}); the stay does not count. 📉 = lowest flight price in 30 days.</i>")
     blocks.append(footer)
     if notes:
         blocks.append("⚠️ " + escape("; ".join(notes)))

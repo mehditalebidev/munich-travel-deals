@@ -1,4 +1,5 @@
-"""Daily travel deals from Munich / Memmingen, evaluated by Claude, sent to Telegram.
+"""Daily travel deals from Munich / Memmingen, scored by the flights and the place (scoring.py), sent to
+Telegram, with a "Best of the last 7 days" page.
 
   .venv/bin/python src/main.py run [--force] [--dry-run [--keep-state]] [--no-ai]
                                      daily job (once a day unless --force); --dry-run prints the message
@@ -17,14 +18,16 @@ from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import free_proxies  # noqa: E402
-from ai import evaluate  # noqa: E402
+import best  # noqa: E402
+from ai import rate_places  # noqa: E402
 from config import Config  # noqa: E402
-from deals import build_trips, collect_options, shortlist  # noqa: E402
+from deals import Trip, build_trips, collect_options, shortlist  # noqa: E402
 from hotels import add_hotels  # noqa: E402
 from message import build_message, send_telegram  # noqa: E402
 from proxies import DIRECT, ProxyPool, load_proxies  # noqa: E402
 from publish import publish  # noqa: E402
 import report  # noqa: E402
+from scoring import PLACE_DEFAULT, PLACE_MAX  # noqa: E402
 from sources import SerpApi  # noqa: E402
 from state import State  # noqa: E402
 
@@ -52,7 +55,16 @@ def serpapi_client(cfg: Config, state: State, today: date) -> SerpApi | None:
         left = SerpApi(cfg.serpapi_key, 0).searches_left()
     except Exception:
         return None
-    return SerpApi(cfg.serpapi_key, max(0, min(cfg.hotel_lookups - state.serpapi_used(today), left)))
+    return SerpApi(cfg.serpapi_key, max(0, min(cfg.serpapi_per_day - state.serpapi_used(today), left)))
+
+
+def one_per_city(trips: list[Trip], n: int) -> list[Trip]:
+    out, cities = [], set()
+    for t in trips:
+        if t.city not in cities and len(out) < n:
+            out.append(t)
+            cities.add(t.city)
+    return out
 
 
 def run(cfg: Config, force: bool, dry_run: bool, use_ai: bool, keep_state: bool = False) -> int:
@@ -82,63 +94,69 @@ def run(cfg: Config, force: bool, dry_run: bool, use_ai: bool, keep_state: bool 
     if not trips:
         notes.append("the flight search found nothing")
 
-    # 2. Shortlist (flight deals only; stays are checked later, for the picks, as information).
+    # 2. Shortlist: the best flights (price against the usual price, flight times), max 3 per city.
     options_list = shortlist(trips, cfg, state, today)
-    serp = serpapi_client(cfg, state, today)
 
-    # 3. AI evaluation (fallback: the biggest discounts, one per city).
-    summary, picks = "", []
-    by_id = {t.id: t for t in options_list}
-    if use_ai and options_list:
+    # 3. The picks of the last days, checked against today's prices.
+    earlier, gone = best.check(best.earlier(state, today, cfg.best_days, {t.key for t in options_list}),
+                               options, stats.searched, stats.window, cfg, notes)
+
+    # 4. AI: the place in that season (0-3 points) for today's options and the earlier picks not rated yet.
+    to_rate = options_list + [t for t in earlier if t.place is None]
+    for i, t in enumerate(to_rate, 1):
+        t.id = i
+    if use_ai and to_rate:
         try:
             started_ai = time.time()
-            result = evaluate(options_list, cfg, today)
-            summary = result["summary"]
-            picks = [(by_id[p["id"]], p["why"], None) for p in result["picks"]]
-            print(f"ai: {len(picks)} picks ({time.time() - started_ai:.0f}s)")
+            rated = rate_places(to_rate, cfg, today)
+            print(f"ai: {rated} of {len(to_rate)} places rated ({time.time() - started_ai:.0f}s)")
         except Exception as e:
-            notes.append(f"AI step failed, showing the top deals by discount ({e})")
+            notes.append(f"the AI step failed: the place counts {PLACE_DEFAULT:g} of {PLACE_MAX} points for "
+                         f"each trip ({e})")
             traceback.print_exc()
-            use_ai = False
-    if not use_ai:
-        cities = set()
-        for t in options_list:
-            if t.city not in cities and len(picks) < cfg.max_picks:
-                picks.append((t, "", None))
-                cities.add(t.city)
-    # Stays for the picks, for information only.
+    best.remember(state, [t for t in earlier if t.place is not None])
+
+    # 5. Rank by score: today's picks (new trips only) and the best of the last days.
+    new = sorted(options_list, key=lambda t: (-t.score, t.price))
+    picks = one_per_city([t for t in new if t.score >= cfg.min_score], cfg.max_picks)
+    best_trips = one_per_city(sorted(new + earlier, key=lambda t: (-t.score, t.price)), cfg.best_max)
+
+    # 6. Stays for today's picks: a suggestion only, not part of the score.
+    serp = serpapi_client(cfg, state, today)
     if picks:
         started_hotels = time.time()
-        add_hotels([t for t, _, _ in picks], cfg, serp, notes)
-        print(f"hotels for picks: {sum(t.hotel is not None for t, _, _ in picks)} of {len(picks)} found "
+        add_hotels(picks, cfg, serp, notes)
+        print(f"stays: {sum(t.hotel is not None for t in picks)} of {len(picks)} found "
               f"({time.time() - started_hotels:.0f}s)")
     if serp:
         state.add_serpapi_use(today, serp.used)
+    best.store(state, today, picks + [t for t in new if t.score >= cfg.min_score][: cfg.best_max])
 
-    # 4. Report page (site/public), published to Wasmer Edge unless this is a dry run.
-    report_url = ""
+    # 7. Pages (site/public), published to Wasmer Edge unless this is a dry run.
+    report_url = best_url = ""
     try:
-        html = report.build(today, summary, picks, options_list, len(trips), len(options), notes, cfg,
-                            report.archive_days(today))
-        path = report.write(today, html)
-        print(f"report: {path}")
+        archive = report.archive_days(today)
+        path = report.write(today, report.build(today, picks, new, len(trips), len(options), notes, cfg, archive))
+        best_path = report.write_best(report.build_best(today, best_trips, gone, notes, cfg, archive))
+        print(f"report: {path}\nbest of {cfg.best_days} days: {best_path}")
         if not dry_run and cfg.publish_report:
             started_pub = time.time()
-            report_url = f"{publish()}/r/{today.isoformat()}/"
+            site = publish()
+            report_url, best_url = f"{site}/r/{today.isoformat()}/", f"{site}{report.BEST_PATH}"
             print(f"report published: {report_url} ({time.time() - started_pub:.0f}s)")
     except Exception as e:
         notes.append(f"report not published ({e})")
         traceback.print_exc()
 
-    # 5. Send.
-    stats_line = f"{len(trips):,} options on {len(options)} routes checked, {len(options_list)} shortlisted"
-    for text in build_message(today, summary, picks, cfg.adults, stats_line, notes, report_url):
+    # 8. Send.
+    stats_line = f"{len(trips):,} options on {len(options)} routes checked, the best {len(options_list)} rated"
+    for text in build_message(today, picks, cfg.adults, stats_line, notes, report_url, best_url, cfg.best_days):
         if dry_run:
             print(text, end="\n\n")
         else:
             send_telegram(cfg.telegram_token, cfg.telegram_chat_id, text)
 
-    for trip, _, _ in picks:
+    for trip in picks:
         state.mark_sent(trip.city, trip.price, today)
     if force and state.ran_on(today):
         scheduled = True  # keep the record of today's scheduled run
@@ -149,7 +167,7 @@ def run(cfg: Config, force: bool, dry_run: bool, use_ai: bool, keep_state: bool 
     if not dry_run or keep_state:
         state.save()
     saved = "" if not dry_run or keep_state else " (dry run: state not saved)"
-    print(f"done: {len(picks)} picks in {time.time() - started:.0f}s{saved}")
+    print(f"done: {len(picks)} picks, {len(best_trips)} on the best-of page in {time.time() - started:.0f}s{saved}")
     return 0
 
 

@@ -1,4 +1,5 @@
-"""Persistent state in one JSON file: price history, sent deals, active routes, runs, SerpApi usage."""
+"""Persistent state in one JSON file: price history, sent deals, active routes, runs, SerpApi usage,
+the picks of each day (best.py)."""
 
 import json
 import os
@@ -12,7 +13,7 @@ KEEP_DAYS = 60
 class State:
     def __init__(self, path: Path):
         self.path = path
-        self.data = {"obs": {}, "sent": {}, "runs": {}, "serpapi": {}, "routes": {}}
+        self.data = {"obs": {}, "sent": {}, "runs": {}, "serpapi": {}, "routes": {}, "picks": {}}
         if path.is_file():
             self.data.update(json.loads(path.read_text()))
 
@@ -23,7 +24,7 @@ class State:
             obs[key] = {d: v for d, v in obs[key].items() if d >= cutoff}
             if not obs[key]:
                 del obs[key]
-        for section in ("sent", "runs", "serpapi"):
+        for section in ("sent", "runs", "serpapi", "picks"):
             self.data[section] = {
                 k: v for k, v in self.data[section].items() if (v["day"] if section == "sent" else k) >= cutoff
             }
