@@ -133,3 +133,7 @@ connection, and HTTPS certificates are checked, so a proxy cannot read or change
 - The report site is public (no index by search engines: `noindex`). It holds no personal data.
   `PUBLISH_REPORT=0` keeps it local. Reports older than 60 days are deleted.
 - Prices are round trip for all travellers, without checked bags. Check the price before you book.
+
+## License
+
+MIT, see `LICENSE`.
