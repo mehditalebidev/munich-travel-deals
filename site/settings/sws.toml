@@ -1,0 +1,15 @@
+# static-web-server config -> copy to <project>/settings/sws.toml
+# Default SWS caching is max-age=1 day for HTML and 1 YEAR for JS/CSS/images, so
+# browsers would keep stale unhashed app.js/style.css after a redeploy. Instead,
+# revalidate every request (cheap 304s via Last-Modified, which webc preserves).
+# Keep it for Vite builds too: index.html is never content-hashed.
+[general]
+cache-control-headers = false
+compression = true
+log-level = "error"
+
+[advanced]
+
+[[advanced.headers]]
+source = "**"
+headers = { Cache-Control = "no-cache" }

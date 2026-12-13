@@ -1,0 +1,7 @@
+.env
+data/
+__pycache__/
+.venv/
+# Daily reports (written by src/report.py on each run, published to Wasmer Edge).
+site/public/index.html
+site/public/r/

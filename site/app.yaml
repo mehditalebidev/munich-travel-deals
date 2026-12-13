@@ -1,0 +1,6 @@
+kind: wasmer.io/App.v0
+name: munich-travel-deals
+owner: mehditalebi
+package: .
+cli_args: ["--config-file", "/settings/sws.toml"]
+app_id: da_RbxI9tgUaVBy

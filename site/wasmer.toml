@@ -1,0 +1,9 @@
+# Static site package: serves ./public with static-web-server.
+# Unnamed on purpose (no [package] name/version): pushed by content hash, no version bumps.
+# Local preview: wasmer run . --net -- --config-file /settings/sws.toml --port 8080
+[dependencies]
+"wasmer/static-web-server" = "^1"
+
+[fs]
+"/public" = "public"
+"/settings" = "settings"     # holds sws.toml (copy templates/sws.toml)

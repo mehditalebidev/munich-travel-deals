@@ -1,0 +1,8 @@
+[Unit]
+Description=Test free public proxies for the travel deals search
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/munich-travel-deals
+ExecStart=%h/projects/munich-travel-deals/.venv/bin/python -u %h/projects/munich-travel-deals/src/main.py proxies
+TimeoutStartSec=30min

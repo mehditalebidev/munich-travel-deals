@@ -1,0 +1,9 @@
+[Unit]
+Description=Fresh free proxy list before the 09:00 travel deals run
+
+[Timer]
+OnCalendar=*-*-* 08:45:00 Europe/Berlin
+Persistent=true
+
+[Install]
+WantedBy=timers.target

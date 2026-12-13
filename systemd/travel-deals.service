@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily travel deals from Munich to Telegram
+StartLimitIntervalSec=3h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/munich-travel-deals
+ExecStart=%h/projects/munich-travel-deals/.venv/bin/python -u %h/projects/munich-travel-deals/src/main.py run
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+# No network right after boot or resume: try again later.
+Restart=on-failure
+RestartSec=15min
+TimeoutStartSec=1h
