@@ -1,6 +1,6 @@
 # munich-travel-deals
 
-Every day at 09:00 this computer searches for European trips for 2 travellers from Munich (MUC) and
+A personal flight-deal finder. Every day at 09:00 it searches for European trips for 2 travellers from Munich (MUC) and
 Memmingen (FMM). Each trip gets a score from 0 to 10, and the flight decides most of it (`src/scoring.py`):
 
 | Part | Points | Rule |
@@ -10,8 +10,8 @@ Memmingen (FMM). Each trip gets a score from 0 to 10, and the flight decides mos
 | Place | 0–3 | the place on those dates (weather, daylight, what is open), rated by Claude, who does not see the prices |
 
 The stay does not count: the daily picks get a stay suggestion only. The best trips go to Telegram, a daily
-report and a "Best of the last 7 days" page. Same pattern as the Hermes Kleinanzeigen jobs: a deterministic
-collector, then an AI evaluation.
+report and a "Best of the last 7 days" page. The pattern is a deterministic collector, then an AI
+evaluation.
 
 ```
 08:45  travel-deals-proxies.timer ─► test free public proxies ─► data/proxies.txt
@@ -32,10 +32,10 @@ collector, then an AI evaluation.
   │             without a rating (stored with the pick: each trip is rated once)
   ├─ 5. RANK    score = price + times + place → today's 6 picks (score 6+, MIN_SCORE) and the
   │             12 trips of the best-of page, one per city
-  ├─ 6. STAYS   a suggestion for the 6 picks: Booking.com through the Hermes Brave (CDP 127.0.0.1:9222),
+  ├─ 6. STAYS   a suggestion for the 6 picks: Booking.com through a local Brave (CDP 127.0.0.1:9222),
   │             8.5+/10, private, 30+ reviews; the best rating for at most 1.5 × the cheapest such stay
-  ├─ 7. PAGES   site/public/r/<date>/ (style of ~/projects/october-getaway) and site/public/best/,
-  │             deployed to Wasmer Edge: https://munich-travel-deals.wasmer.app (newest report)
+  ├─ 7. PAGES   site/public/r/<date>/ and site/public/best/,
+  │             deployed to Wasmer Edge, e.g. https://munich-travel-deals.wasmer.app (newest)
   │             · /best/ (best of the last 7 days) · /r/<date>/ (one page per day)
   └─ 8. SEND    Telegram with links to both pages. Prices and links come from the data, never from the AI.
                If the AI step fails, each place gets 1.5 points. If a source fails, the message says so.
@@ -56,6 +56,18 @@ Every link opens the offer itself (`src/links.py`):
 | Stay | the Booking.com page of that property with the check-in/check-out dates and 2 adults |
 | Other stays | Booking.com search for the city and dates, rated 8+, cheapest first |
 
+## Requirements
+
+- Linux with systemd (for the daily timers). The scripts also run by hand.
+- Python 3.11 or newer and [uv](https://docs.astral.sh/uv/) (one package: `websockets`).
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude` CLI), logged in, for the place
+  rating. Without it, use `--no-ai`.
+- A Telegram bot token from **@BotFather**.
+- Optional: Brave and `xvfb-run` for the Booking.com stay step.
+- Optional: the [Wasmer CLI](https://docs.wasmer.io), logged in, to publish the pages. To use your own
+  account, edit `site/app.yaml`: set `owner` to your Wasmer user name, change `name`, and remove
+  `app_id`. `PUBLISH_REPORT=0` keeps the pages local.
+
 ## Setup
 
 1. Telegram: send `/newbot` to **@BotFather**, copy the token, send `/start` to the new bot.
@@ -65,7 +77,8 @@ Every link opens the offer itself (`src/links.py`):
    `TRAVELPAYOUTS_TOKEN`.
 4. Python environment: `uv venv .venv && uv pip install --python .venv/bin/python websockets`.
 5. Test: `.venv/bin/python src/main.py run --force --dry-run` prints the message, sends and saves nothing.
-6. Timers:
+6. Timers. The unit files expect the project in `~/projects/munich-travel-deals`. Edit the paths in
+   `systemd/` if you use a different folder.
 
    ```bash
    mkdir -p ~/.config/systemd/user
@@ -113,8 +126,10 @@ connection, and HTTPS certificates are checked, so a proxy cannot read or change
 - The Google prices come from the internal endpoint of the Google Flights date picker (request format
   from the MIT-licensed [fast-flights](https://github.com/jumping2000/google-flights) project). It is not
   an official API, and Google limits it per IP.
-- The Booking.com step uses the same Brave, profile and CDP port as `~/.hermes/scripts/kz_*_collect.py`.
-  If Brave is not running, it is started on a virtual screen (xvfb), like the Hermes collectors do.
+- The Booking.com step uses Brave with the profile `~/.hermes/chrome-debug` and the CDP port 9222
+  (`src/browser.py`). If Brave is not running, it is started on a virtual screen (`xvfb-run`). Change
+  `PROFILE` in `src/browser.py` to use a different profile. Without Brave, the stay step uses SerpApi
+  (`SERPAPI_KEY`) or is skipped.
 - The report site is public (no index by search engines: `noindex`). It holds no personal data.
   `PUBLISH_REPORT=0` keeps it local. Reports older than 60 days are deleted.
 - Prices are round trip for all travellers, without checked bags. Check the price before you book.
